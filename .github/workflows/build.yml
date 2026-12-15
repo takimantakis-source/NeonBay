@@ -1,9 +1,10 @@
+
 name: Build Neon Bay APK
 
 on:
   push:
-    branches: [ main, master ]
-    tags: [ 'v*' ]
+    branches: [main, master]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -13,46 +14,75 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Works with the normal project layout AND when you only uploaded the ZIP file to the repository.
+      # Locate Android project
       - name: Locate project
         id: proj
+        shell: bash
         run: |
-          if [ -f settings.gradle ]; then
-            echo "dir=." >> "$GITHUB_OUTPUT"
+          if [ -f settings.gradle ] || [ -f settings.gradle.kts ]; then
+            project_dir="."
           else
-            zipfile=$(ls *.zip 2>/dev/null | head -n 1 || true)
+            zipfile=$(find . -maxdepth 1 -name "*.zip" -print -quit)
+
             if [ -z "$zipfile" ]; then
-              echo "No settings.gradle and no .zip file found in the repository root."
+              echo "No Android project or ZIP found."
               exit 1
             fi
+
             mkdir -p _unzipped
             unzip -q -o "$zipfile" -d _unzipped
-            found=$(dirname "$(find _unzipped -name settings.gradle | head -n 1)")
-            echo "dir=$found" >> "$GITHUB_OUTPUT"
+
+            settings_file=$(find _unzipped \
+              \( -name settings.gradle -o -name settings.gradle.kts \) \
+              -print -quit)
+
+            if [ -z "$settings_file" ]; then
+              echo "No settings.gradle found in ZIP."
+              exit 1
+            fi
+
+            project_dir=$(dirname "$settings_file")
           fi
 
+          echo "dir=$project_dir" >> "$GITHUB_OUTPUT"
+
+      # Java
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # Android SDK
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
 
+      # Gradle
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
 
+      # Build APK
       - name: Build debug APK
         working-directory: ${{ steps.proj.outputs.dir }}
-        run: gradle assembleDebug --stacktrace --no-daemon
+        shell: bash
+        run: |
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --stacktrace --no-daemon
+          else
+            gradle assembleDebug --stacktrace --no-daemon
+          fi
 
+      # Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
@@ -60,7 +90,8 @@ jobs:
           path: ${{ steps.proj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      - name: Attach APK to release (tags like v1.0)
+      # GitHub Release
+      - name: Attach APK to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
